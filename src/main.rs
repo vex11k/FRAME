@@ -866,7 +866,7 @@ impl FrameApp {
             );
 
             ui.add_space(12.0);
-            ui.label("FRAME version 0.1.0");
+            ui.label("FRAME version 0.2.0");
             hotkey::picker(ui);
             ui.add_space(5.0);
 

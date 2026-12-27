@@ -5,6 +5,7 @@ use std::process::Command;
 
 const PRESENTMON: &[u8] = include_bytes!("../PresentMon-2.6.0-x64.exe");
 const MSR: &[u8] = include_bytes!("../IntelMSR.bin");
+const AMD: &[u8] = include_bytes!("../AMDFamily17.bin");
 
 #[link(name = "user32")]
 unsafe extern "system" {
@@ -25,7 +26,7 @@ pub fn run() {
     if std::fs::create_dir_all(&folder).is_err() {
         return;
     }
-    for (name, bytes) in [("PresentMon-2.6.0-x64.exe", PRESENTMON), ("IntelMSR.bin", MSR)] {
+    for (name, bytes) in [("PresentMon-2.6.0-x64.exe", PRESENTMON), ("IntelMSR.bin", MSR), ("AMDFamily17.bin", AMD)] {
         let file = folder.join(name);
         let current = std::fs::read(&file).ok();
         if current.as_deref() != Some(bytes) && std::fs::write(&file, bytes).is_err() {
@@ -37,7 +38,7 @@ pub fn run() {
     }
 
     let driver = base.join("PawnIO").join("PawnIOLib.dll");
-    let intel = std::env::var("PROCESSOR_IDENTIFIER").is_ok_and(|p| p.contains("GenuineIntel"));
+    let intel = std::env::var("PROCESSOR_IDENTIFIER").is_ok_and(|p| p.contains("GenuineIntel") || p.contains("AuthenticAMD"));
     if !intel || driver.is_file() || folder.join("no-driver").exists() {
         return;
     }
