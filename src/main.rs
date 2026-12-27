@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod tray;
 mod hotkey;
+mod launch;
 mod setup;
 mod amd;
 mod cpu;
@@ -1120,6 +1121,7 @@ impl eframe::App for FrameApp {
 }
 
 fn main() -> eframe::Result {
+    launch::run();
     setup::run();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
