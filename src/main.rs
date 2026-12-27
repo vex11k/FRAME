@@ -11,14 +11,95 @@ mod monitoring;
 
 use eframe::egui;
 
-const BG: egui::Color32 = egui::Color32::from_rgb(13, 16, 21);
-const SIDEBAR: egui::Color32 = egui::Color32::from_rgb(17, 21, 27);
-const PANEL: egui::Color32 = egui::Color32::from_rgb(24, 30, 37);
-const PANEL_HOVER: egui::Color32 = egui::Color32::from_rgb(33, 42, 49);
-const GREEN: egui::Color32 = egui::Color32::from_rgb(85, 220, 140);
-const WHITE: egui::Color32 = egui::Color32::from_rgb(237, 241, 245);
-const MUTED: egui::Color32 = egui::Color32::from_rgb(139, 151, 163);
-const BORDER: egui::Color32 = egui::Color32::from_rgb(43, 52, 61);
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+pub static THEME: AtomicUsize = AtomicUsize::new(0);
+pub static ACCENT: AtomicUsize = AtomicUsize::new(0);
+pub const THEMES: [&str; 3] = ["Midnight", "Black", "Light"];
+pub const ACCENTS: [&str; 5] = ["Green", "Blue", "Violet", "Orange", "Pink"];
+
+// Background, sidebar, card, control, text, muted text, border.
+const PALETTES: [[u32; 7]; 3] = [
+    [0x10141B, 0x151A22, 0x1A202A, 0x252D39, 0xEEF2F6, 0x93A0AF, 0x2A323E],
+    [0x000000, 0x08090A, 0x101113, 0x1C1E21, 0xF2F2F2, 0x94979C, 0x25272B],
+    [0xF2F4F7, 0xE8EBF0, 0xFFFFFF, 0xE9ECF2, 0x17202B, 0x556070, 0xD3D8E0],
+];
+// One shade for dark themes, a deeper one for Light.
+const SHADES: [(u32, u32); 5] = [
+    (0x55DC8C, 0x0F7A45), (0x5AAEFF, 0x1463C6), (0xB197FF, 0x6B46D9),
+    (0xFFA45C, 0xB04E00), (0xFF7FB6, 0xB92568),
+];
+
+fn hex(v: u32) -> egui::Color32 {
+    egui::Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+}
+fn colour(i: usize) -> egui::Color32 { hex(PALETTES[THEME.load(Relaxed) % 3][i]) }
+fn bg() -> egui::Color32 { colour(0) }
+fn sidebar() -> egui::Color32 { colour(1) }
+fn card() -> egui::Color32 { colour(2) }
+fn control() -> egui::Color32 { colour(3) }
+fn ink() -> egui::Color32 { colour(4) }
+fn muted() -> egui::Color32 { colour(5) }
+fn border() -> egui::Color32 { colour(6) }
+fn shade(i: usize, light: bool) -> egui::Color32 {
+    let (dark, deep) = SHADES[i % 5];
+    hex(if light { deep } else { dark })
+}
+fn accent() -> egui::Color32 { shade(ACCENT.load(Relaxed), THEME.load(Relaxed) == 2) }
+fn tint() -> egui::Color32 { card().lerp_to_gamma(accent(), 0.16) }
+
+fn bold(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name("bold".into()))
+}
+fn heading(text: &str, size: f32) -> egui::RichText {
+    egui::RichText::new(text).font(bold(size)).color(ink())
+}
+fn note(text: impl Into<String>) -> egui::RichText {
+    egui::RichText::new(text).size(12.5).color(muted())
+}
+
+/// Uses Windows' own Segoe UI, with egui's font as the fallback.
+fn load_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let windows = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+    let mut bold = fonts.families[&egui::FontFamily::Proportional].clone();
+    for (name, file) in [("ui", "segoeui.ttf"), ("ui-bold", "seguisb.ttf")] {
+        let Ok(bytes) = std::fs::read(format!("{windows}\\Fonts\\{file}")) else { continue };
+        fonts.font_data.insert(name.into(), egui::FontData::from_owned(bytes).into());
+        if name == "ui" {
+            fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, name.into());
+        } else {
+            bold.insert(0, name.into());
+        }
+    }
+    fonts.families.insert(egui::FontFamily::Name("bold".into()), bold);
+    ctx.set_fonts(fonts);
+}
+
+fn apply_style(ctx: &egui::Context) {
+    ctx.all_styles_mut(|s| {
+        s.visuals = if THEME.load(Relaxed) == 2 { egui::Visuals::light() } else { egui::Visuals::dark() };
+        let v = &mut s.visuals;
+        v.override_text_color = Some(ink());
+        v.panel_fill = bg();
+        v.window_fill = card();
+        v.extreme_bg_color = control();
+        v.selection.bg_fill = tint();
+        v.selection.stroke.color = accent();
+        v.slider_trailing_fill = true;
+        for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered,
+            &mut v.widgets.active, &mut v.widgets.open]
+        {
+            w.corner_radius = 8.0.into();
+            w.bg_fill = control();
+            w.weak_bg_fill = control();
+            w.bg_stroke = egui::Stroke::new(1.0, border());
+        }
+        v.widgets.hovered.bg_stroke.color = accent();
+        s.spacing.item_spacing = egui::vec2(10.0, 10.0);
+        s.spacing.button_padding = egui::vec2(12.0, 7.0);
+    });
+}
 
 // Gap between the overlay and the edge of the usable screen.
 const OVERLAY_MARGIN: f32 = 16.0;
@@ -182,9 +263,9 @@ impl OverlayLayout {
         let alpha = (self.opacity * 255.0).round() as u8;
         painter.rect(
             egui::Rect::from_min_size(origin, self.size),
-            10.0,
-            egui::Color32::from_rgba_unmultiplied(17, 22, 28, alpha),
-            egui::Stroke::new(1.0, BORDER.gamma_multiply(self.opacity)),
+            12.0,
+            egui::Color32::from_rgba_unmultiplied(10, 12, 16, alpha),
+            egui::Stroke::new(1.0, egui::Color32::from_white_alpha(28)),
             egui::StrokeKind::Inside,
         );
 
@@ -194,7 +275,7 @@ impl OverlayLayout {
             painter.galley(
                 top - egui::vec2(cell.label.size().x / 2.0, 0.0),
                 cell.label.clone(),
-                MUTED,
+                egui::Color32::from_gray(190),
             );
 
             match &cell.value {
@@ -202,7 +283,7 @@ impl OverlayLayout {
                     painter.galley(
                         below - egui::vec2(value.size().x / 2.0, 0.0),
                         value.clone(),
-                        WHITE,
+                        egui::Color32::WHITE,
                     );
                 }
                 // Empty graph box: there are no frame times to plot yet.
@@ -214,7 +295,7 @@ impl OverlayLayout {
                     painter.rect_stroke(
                         graph,
                         3.0,
-                        egui::Stroke::new(1.0, BORDER),
+                        egui::Stroke::new(1.0, egui::Color32::from_white_alpha(40)),
                         egui::StrokeKind::Inside,
                     );
 
@@ -232,7 +313,7 @@ impl OverlayLayout {
                             )
                         })
                         .collect();
-                    painter.line(points, egui::Stroke::new(1.0, GREEN));
+                    painter.line(points, egui::Stroke::new(1.0, shade(ACCENT.load(Relaxed), false)));
                 }
             }
         }
@@ -328,7 +409,7 @@ impl Default for FrameApp {
             position: Position::TopLeft,
 
             enabled: MODULES.map(|m| m.default_on),
-            opacity: 0.6,
+            opacity: 0.75,
 
             compact_overlay: false,
         }
@@ -337,16 +418,13 @@ impl Default for FrameApp {
 
 fn card_frame() -> egui::Frame {
     egui::Frame::new()
-        .fill(PANEL)
-        .stroke(egui::Stroke::new(1.0, BORDER))
-        .corner_radius(10.0)
-        .inner_margin(17.0)
+        .fill(card())
+        .stroke(egui::Stroke::new(1.0, border()))
+        .corner_radius(14.0)
+        .inner_margin(20.0)
 }
 
-fn panel<R>(
-    ui: &mut egui::Ui,
-    add_contents: impl FnOnce(&mut egui::Ui) -> R,
-) -> R {
+fn panel<R>(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
     card_frame()
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -355,80 +433,40 @@ fn panel<R>(
         .inner
 }
 
-fn metric_card(
-    ui: &mut egui::Ui,
-    name: &str,
-    value: &str,
-    detail: &str,
-) {
+fn metric_card(ui: &mut egui::Ui, name: &str, value: &str, detail: &str) {
     panel(ui, |ui| {
-        ui.label(
-            egui::RichText::new(name)
-                .size(11.0)
-                .strong()
-                .color(MUTED),
-        );
-
-        ui.add_space(12.0);
-
-        ui.label(
-            egui::RichText::new(value)
-                .size(28.0)
-                .strong()
-                .color(WHITE),
-        );
-
-        ui.add_space(7.0);
-
-        ui.label(
-            egui::RichText::new(detail)
-                .size(11.0)
-                .color(MUTED),
-        );
+        ui.label(note(name));
+        ui.label(heading(value, 36.0));
+        ui.label(note(detail));
     });
 }
 
-fn nav_button(
-    ui: &mut egui::Ui,
-    current: &mut Page,
-    page: Page,
-    label: &str,
-) {
+fn nav_button(ui: &mut egui::Ui, current: &mut Page, page: Page, label: &str) {
     let selected = *current == page;
-
-    let background = if selected {
-        egui::Color32::from_rgb(30, 53, 42)
-    } else {
-        SIDEBAR
-    };
-
-    let foreground = if selected { GREEN } else { MUTED };
-
-    let button = egui::Button::new(
-        egui::RichText::new(label)
-            .size(13.0)
-            .color(foreground),
-    )
-    .fill(background)
-    .stroke(egui::Stroke::NONE)
-    .corner_radius(7.0);
-
-    if ui.add_sized([174.0, 39.0], button).clicked() {
+    let text = egui::RichText::new(label)
+        .font(bold(14.0))
+        .color(if selected { ink() } else { muted() });
+    let button = egui::Button::new(text)
+        .fill(if selected { tint() } else { sidebar() })
+        .stroke(egui::Stroke::NONE)
+        .corner_radius(9.0);
+    let response = ui.add_sized([172.0, 40.0], button);
+    if selected {
+        let bar = egui::Rect::from_center_size(
+            response.rect.left_center() + egui::vec2(2.0, 0.0),
+            egui::vec2(3.0, 18.0),
+        );
+        ui.painter().rect_filled(bar, 2.0, accent());
+    }
+    if response.clicked() {
         *current = page;
     }
 }
 
 fn position_selector(ui: &mut egui::Ui, selected: &mut Position) {
-    ui.label(
-        egui::RichText::new("SCREEN POSITION")
-            .size(11.0)
-            .strong()
-            .color(MUTED),
-    );
+    ui.label(heading("Screen position", 15.0));
 
-    ui.add_space(12.0);
-
-    let tile_size = egui::vec2(112.0, 62.0);
+    let tile_size = egui::vec2(128.0, 40.0);
 
     egui::Grid::new("frame_position_grid")
         .num_columns(3)
@@ -478,25 +516,25 @@ fn position_tile(
     });
 
     let background = match (active, hovered) {
-        (true, _) => egui::Color32::from_rgb(30, 62, 46),
-        (false, true) => egui::Color32::from_rgb(42, 54, 62),
-        (false, false) => PANEL_HOVER,
+        (true, _) => tint(),
+        (false, true) => control(),
+        (false, false) => control(),
     };
 
     let outline = if active {
-        egui::Stroke::new(1.5, GREEN)
+        egui::Stroke::new(1.5, accent())
     } else if hovered {
-        egui::Stroke::new(1.0, GREEN.gamma_multiply(0.5))
+        egui::Stroke::new(1.0, accent().gamma_multiply(0.5))
     } else {
-        egui::Stroke::new(1.0, BORDER)
+        egui::Stroke::new(1.0, border())
     };
 
     let text = if active {
-        GREEN
+        accent()
     } else if hovered {
-        WHITE
+        ink()
     } else {
-        MUTED
+        muted()
     };
 
     ui.painter()
@@ -521,12 +559,12 @@ impl FrameApp {
         let padding = if compact { 7.0 } else { 12.0 };
         let gap = if compact { 10.0 } else { 16.0 };
         let label_font = egui::FontId::proportional(if compact { 9.0 } else { 10.0 });
-        let value_font = egui::FontId::proportional(if compact { 15.0 } else { 19.0 });
+        let value_font = bold(if compact { 15.0 } else { 20.0 });
 
         let text = |s: &str, font: &egui::FontId, color| {
             painter.layout_no_wrap(s.to_owned(), font.clone(), color)
         };
-        let value_height = text("0", &value_font, WHITE).size().y;
+        let value_height = text("0", &value_font, egui::Color32::WHITE).size().y;
 
         let on: Vec<usize> = self
             .order
@@ -547,14 +585,14 @@ impl FrameApp {
 
             for &index in row {
                 let module = &MODULES[index];
-                let label = text(module.name, &label_font, MUTED);
+                let label = text(module.name, &label_font, egui::Color32::from_gray(190));
                 let value = (!module.placeholder.is_empty())
                     .then(|| {
                         let shown = reading(module, &readings, &fps);
-                        text(&shown, &value_font, WHITE)
+                        text(&shown, &value_font, egui::Color32::WHITE)
                     });
                 let reading_width = if value.is_some() {
-                    text(module.widest, &value_font, WHITE).size().x
+                    text(module.widest, &value_font, egui::Color32::WHITE).size().x
                 } else {
                     GRAPH_WIDTH
                 };
@@ -600,7 +638,7 @@ impl FrameApp {
             let response = ui
                 .interact(rect, id, egui::Sense::drag())
                 .on_hover_cursor(egui::CursorIcon::Grab);
-            let outline = egui::Stroke::new(1.5, GREEN);
+            let outline = egui::Stroke::new(1.5, accent());
 
             if response.hovered() || response.dragged() {
                 ui.painter()
@@ -618,7 +656,7 @@ impl FrameApp {
 
             if response.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                ui.painter().rect_filled(other_rect, 5.0, GREEN.gamma_multiply(0.25));
+                ui.painter().rect_filled(other_rect, 5.0, accent().gamma_multiply(0.25));
             }
 
             if response.drag_stopped() {
@@ -635,83 +673,43 @@ impl FrameApp {
     }
 
     fn overview(&mut self, ui: &mut egui::Ui) {
-        ui.label(
-            egui::RichText::new("Your system at a glance.")
-                .size(13.0)
-                .color(MUTED),
-        );
-
-        ui.add_space(20.0);
-
         let r = self.readings.lock().map(|r| *r).unwrap_or_default();
-        let cpu = r.cpu_percent.map_or("-- %".to_owned(), |v| format!("{v:.0} %"));
-        let memory = r.ram_used_gb.map_or("-- GB".to_owned(), |v| format!("{v:.1} GB"));
-        let total = r
-            .ram_total_gb
-            .map_or("Waiting for data".to_owned(), |v| format!("in use of {v:.1} GB"));
         let f = self.fps.lock().map(|f| f.clone()).unwrap_or_default();
-        let rate = f.current.map_or("-- FPS".to_owned(), |v| format!("{v:.0} FPS"));
-        let gpu = r.gpu_percent.map_or("-- %".to_owned(), |v| format!("{v:.0} %"));
+        let show = |v: Option<f32>, unit: &str| {
+            v.map_or_else(|| "--".to_owned(), |v| format!("{v:.0}{unit}"))
+        };
+        let memory = match (r.ram_used_gb, r.ram_total_gb) {
+            (Some(used), Some(total)) => format!("{used:.1} of {total:.1} GB"),
+            _ => "Waiting for data".to_owned(),
+        };
         let cards = [
-            ("FRAMES PER SECOND", rate.as_str(), "Window in front"),
-            ("CPU USAGE", cpu.as_str(), "All cores"),
-            ("GPU USAGE", gpu.as_str(), "Graphics card"),
-            ("MEMORY", memory.as_str(), total.as_str()),
+            ("Frames per second", show(f.current, ""),
+                format!("Average {}, 1% low {}", show(f.average, ""), show(f.low_1, ""))),
+            ("Processor", show(r.cpu_percent, "%"),
+                format!("{}, {}", show(r.cpu_temp_c, "°C"), show(r.cpu_power_w, " W"))),
+            ("Graphics card", show(r.gpu_percent, "%"),
+                format!("{}, {}", show(r.gpu_temp_c, "°C"), show(r.gpu_power_w, " W"))),
+            ("Memory", show(r.ram_percent, "%"), memory),
         ];
-        let per_row = if ui.available_width() >= 760.0 { 4 } else { 2 };
-
-        for row in cards.chunks(per_row) {
-            ui.columns(per_row, |columns| {
+        for row in cards.chunks(2) {
+            ui.columns(2, |columns| {
                 for (column, (name, value, detail)) in columns.iter_mut().zip(row) {
                     metric_card(column, name, value, detail);
                 }
             });
         }
-
-        ui.add_space(20.0);
-
         panel(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new("CURRENT SESSION")
-                        .strong()
-                        .size(14.0),
-                );
-
-                
-            });
-
-            ui.add_space(13.0);
-
-            
-
-            ui.label(
-                egui::RichText::new(
-                    f.status.as_str(),
-                )
-                .color(MUTED)
-                .size(12.0),
-            );
+            ui.label(heading("Current session", 15.0));
+            ui.label(note(f.status.as_str()));
         });
-
     }
 
     fn overlay_settings(&mut self, ui: &mut egui::Ui) {
-        ui.label(
-            egui::RichText::new("Choose where your overlay appears and what it displays.")
-                .size(13.0)
-                .color(MUTED),
-        );
-
-        ui.add_space(18.0);
-
         // Preview sits first so changes are visible without scrolling.
         panel(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new("LIVE PREVIEW")
-                        .size(13.0)
-                        .strong(),
+                    heading("Live preview", 15.0),
                 );
             });
 
@@ -725,7 +723,7 @@ impl FrameApp {
                 ui.label(
                     egui::RichText::new("Enable at least one module to see the preview.")
                         .size(12.0)
-                        .color(MUTED),
+                        .color(muted()),
                 );
             }
 
@@ -736,7 +734,7 @@ impl FrameApp {
                     "Drag a reading to move it. Readings showing -- have no data.",
                 )
                 .size(11.0)
-                .color(MUTED),
+                .color(muted()),
             );
         });
 
@@ -753,7 +751,7 @@ impl FrameApp {
                     self.position.label()
                 ))
                 .size(12.0)
-                .color(GREEN),
+                .color(accent()),
             );
         });
 
@@ -761,10 +759,7 @@ impl FrameApp {
 
         panel(ui, |ui| {
             ui.label(
-                egui::RichText::new("DISPLAY MODULES")
-                    .size(13.0)
-                    .strong()
-                    .color(GREEN),
+                heading("Readings", 15.0),
             );
 
             ui.add_space(8.0);
@@ -780,7 +775,7 @@ impl FrameApp {
                     self.order = std::array::from_fn(|i| i);
                 }
                 if ui.button("Reset to default").clicked() {
-                    self.enabled = MODULES.map(|m| m.default_on); self.order = std::array::from_fn(|i| i); self.position = Position::TopLeft; self.opacity = 0.6; self.compact_overlay = false;
+                    self.enabled = MODULES.map(|m| m.default_on); self.order = std::array::from_fn(|i| i); self.position = Position::TopLeft; self.opacity = 0.75; self.compact_overlay = false;
                 }
             });
 
@@ -792,23 +787,23 @@ impl FrameApp {
                 group = module.group;
 
                 ui.add_space(6.0);
-                ui.label(egui::RichText::new(group).size(11.0).strong().color(MUTED));
+                ui.label(note(match group { "MEMORY" => "Memory", "NETWORK" => "Network", g => g }));
                 ui.horizontal_wrapped(|ui| {
                     for (other, on) in MODULES.iter().zip(self.enabled.iter_mut()).skip(i) {
                         if other.group == module.group {
                             let (fill, edge, color) = if *on {
-                                (egui::Color32::from_rgb(30, 62, 46), GREEN, GREEN)
+                                (tint(), accent(), ink())
                             } else {
-                                (PANEL_HOVER, BORDER, WHITE)
+                                (control(), border(), muted())
                             };
                             let text = egui::RichText::new(picker_name(other.name))
-                                .size(14.0)
+                                .size(13.0)
                                 .color(color);
                             let button = egui::Button::new(text)
                                 .fill(fill)
                                 .stroke(egui::Stroke::new(1.0, edge))
                                 .corner_radius(8.0)
-                                .min_size(egui::vec2(150.0, 40.0));
+                                .min_size(egui::vec2(132.0, 34.0));
 
                             if ui.add(button).clicked() {
                                 *on = !*on;
@@ -845,61 +840,55 @@ impl FrameApp {
                     if count == 1 { "" } else { "s" }
                 ))
                 .size(11.0)
-                .color(MUTED),
+                .color(muted()),
             );
         });
     }
 
     fn settings(&mut self, ui: &mut egui::Ui) {
-        ui.label(
-            egui::RichText::new("Configure FRAME.")
-                .size(13.0)
-                .color(MUTED),
-        );
-
-        ui.add_space(20.0);
-
         panel(ui, |ui| {
-            ui.label(
-                egui::RichText::new("APPLICATION")
-                    .strong()
-                    .color(GREEN),
-            );
-
-            ui.add_space(12.0);
-            ui.label("FRAME version 0.2.0");
-            hotkey::picker(ui);
-            ui.add_space(5.0);
-
-            ui.label(
-                egui::RichText::new("Rust performance monitoring application.")
-                    .size(12.0)
-                    .color(MUTED),
-            );
+            ui.label(heading("Appearance", 15.0));
+            ui.label(note("Theme"));
+            ui.horizontal(|ui| {
+                for (i, name) in THEMES.iter().enumerate() {
+                    let on = THEME.load(Relaxed) == i;
+                    let button = egui::Button::new(*name)
+                        .fill(if on { tint() } else { control() })
+                        .stroke(egui::Stroke::new(1.5, if on { accent() } else { border() }))
+                        .min_size(egui::vec2(120.0, 38.0));
+                    if ui.add(button).clicked() {
+                        THEME.store(i, Relaxed);
+                    }
+                }
+            });
+            ui.label(note("Accent colour"));
+            ui.horizontal(|ui| {
+                for (i, name) in ACCENTS.iter().enumerate() {
+                    let (rect, response) =
+                        ui.allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::click());
+                    let light = THEME.load(Relaxed) == 2;
+                    ui.painter().circle_filled(rect.center(), 11.0, shade(i, light));
+                    if ACCENT.load(Relaxed) == i {
+                        ui.painter()
+                            .circle_stroke(rect.center(), 15.0, egui::Stroke::new(2.0, ink()));
+                    }
+                    if response.on_hover_text(*name).clicked() {
+                        ACCENT.store(i, Relaxed);
+                    }
+                }
+            });
         });
 
-        ui.add_space(15.0);
+        panel(ui, |ui| {
+            ui.label(heading("Controls", 15.0));
+            hotkey::picker(ui);
+            ui.label(note("Closing FRAME keeps it in the tray."));
+        });
 
         panel(ui, |ui| {
-            ui.label(
-                egui::RichText::new("OVERLAY INFORMATION")
-                    .strong()
-                    .color(GREEN),
-            );
-
-            ui.add_space(10.0);
-
-            ui.label("The overlay is a separate window.");
-
-            ui.add_space(5.0);
-
-            ui.label(
-                egui::RichText::new(
-                    "Your hotkey shows or hides it. Closing FRAME keeps it in the tray.",
-                )
-                .size(12.0)
-                .color(MUTED),
-            );
+            ui.label(heading("About", 15.0));
+            ui.label(note(concat!("FRAME version ", env!("CARGO_PKG_VERSION"))));
+            ui.label(note("Everything you need. Nothing you don't."));
         });
     }
 
@@ -959,17 +948,12 @@ impl eframe::App for FrameApp {
         settings::sync(self);
         tray::update(&ctx, &mut self.overlay_enabled);
 
-        ui.visuals_mut().override_text_color = Some(WHITE);
-        ui.visuals_mut().widgets.noninteractive.bg_fill = PANEL;
-        ui.visuals_mut().widgets.inactive.bg_fill = BORDER;
-        ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::new(1.0, MUTED);
-        ui.visuals_mut().widgets.hovered.bg_fill = PANEL_HOVER;
-        ui.visuals_mut().widgets.active.bg_fill = PANEL_HOVER;
-        ui.spacing_mut().item_spacing = egui::vec2(9.0, 9.0);
+        apply_style(&ctx);
+        *ui.style_mut() = (*ctx.global_style()).clone();
 
         // The main window is created transparent (the overlay needs that),
         // so it must paint its own solid background.
-        ui.painter().rect_filled(ctx.viewport_rect(), 0.0, BG);
+        ui.painter().rect_filled(ctx.viewport_rect(), 0.0, bg());
 
         let available_height = ui.available_height();
 
@@ -980,7 +964,7 @@ impl eframe::App for FrameApp {
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     egui::Frame::new()
-                        .fill(SIDEBAR)
+                        .fill(sidebar())
                         .inner_margin(egui::Margin {
                             left: 15,
                             right: 15,
@@ -990,57 +974,13 @@ impl eframe::App for FrameApp {
                         .show(ui, |ui| {
                             ui.set_min_height(available_height - 30.0);
 
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new("FRAME")
-                                        .size(25.0)
-                                        .strong()
-                                        .color(GREEN),
-                                );
-
-                                ui.label(
-                                    egui::RichText::new("BETA")
-                                        .size(9.0)
-                                        .color(MUTED),
-                                );
-                            });
-
-                            ui.add_space(30.0);
-
-                            ui.label(
-                                egui::RichText::new("WORKSPACE")
-                                    .size(10.0)
-                                    .strong()
-                                    .color(MUTED),
-                            );
-
-                            ui.add_space(10.0);
+                            ui.label(egui::RichText::new("FRAME").font(bold(24.0)).color(accent()));
+                            ui.add_space(18.0);
 
                             nav_button(ui, &mut self.page, Page::Overview, "Overview");
                             nav_button(ui, &mut self.page, Page::Overlay, "Overlay");
                             nav_button(ui, &mut self.page, Page::Settings, "Settings");
 
-                            ui.with_layout(
-                                egui::Layout::bottom_up(egui::Align::Min),
-                                |ui| {
-                                    ui.add_space(10.0);
-                                    ui.separator();
-                                    ui.add_space(10.0);
-
-                                    // Bottom-up layout: add the second line first.
-                                    ui.label(
-                                        egui::RichText::new("Nothing you don't.")
-                                            .size(11.0)
-                                            .color(MUTED),
-                                    );
-
-                                    ui.label(
-                                        egui::RichText::new("Everything you need.")
-                                            .size(11.0)
-                                            .color(MUTED),
-                                    );
-                                },
-                            );
                         });
                 },
             );
@@ -1063,9 +1003,8 @@ impl eframe::App for FrameApp {
 
                         ui.label(
                             egui::RichText::new(page_name)
-                                .size(21.0)
-                                .strong()
-                                .color(WHITE),
+                                .font(bold(22.0))
+                                .color(ink()),
                         );
 
                         ui.with_layout(
@@ -1073,15 +1012,15 @@ impl eframe::App for FrameApp {
                             |ui| {
                                 let on = self.overlay_enabled;
                                 let (text, text_color, fill) = if on {
-                                    ("●  Overlay on  (click to turn off)", GREEN, PANEL)
+                                    ("Turn overlay off", accent(), card())
                                 } else {
-                                    ("Turn overlay on", BG, GREEN)
+                                    ("Turn overlay on", bg(), accent())
                                 };
                                 let button = egui::Button::new(
                                     egui::RichText::new(text).size(14.0).strong().color(text_color),
                                 )
                                 .fill(fill)
-                                .stroke(egui::Stroke::new(1.5, GREEN))
+                                .stroke(egui::Stroke::new(1.5, accent()))
                                 .corner_radius(8.0)
                                 .min_size(egui::vec2(170.0, 36.0));
 
@@ -1138,6 +1077,7 @@ fn main() -> eframe::Result {
         "FRAME",
         options,
         Box::new(|cc| {
+            load_fonts(&cc.egui_ctx);
             Ok(Box::new(FrameApp {
                 readings: monitoring::start(cc.egui_ctx.clone()),
                 fps: fps::start(cc.egui_ctx.clone()),

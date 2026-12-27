@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use crate::{FrameApp, MODULE_COUNT, MODULES, Position};
+use std::sync::atomic::Ordering::Relaxed;
+
+use crate::{ACCENT, THEME, FrameApp, MODULE_COUNT, MODULES, Position};
 
 /// What is on disk now. None until the settings have been loaded.
 static SAVED: Mutex<Option<String>> = Mutex::new(None);
@@ -56,6 +58,7 @@ fn encode(app: &FrameApp) -> String {
         app.compact_overlay,
         app.overlay_enabled,
     );
+    text += &format!("theme={}\naccent={}\n", THEME.load(Relaxed), ACCENT.load(Relaxed));
     for &i in &app.order {
         text += &format!("module={},{}\n", MODULES[i].name, app.enabled[i]);
     }
@@ -80,6 +83,8 @@ fn apply(app: &mut FrameApp, text: &str) {
             }
             "compact" => app.compact_overlay = value == "true",
             "overlay" => app.overlay_enabled = value == "true",
+            "theme" => THEME.store(value.parse().unwrap_or(0), Relaxed),
+            "accent" => ACCENT.store(value.parse().unwrap_or(0), Relaxed),
             "module" => {
                 let Some((name, on)) = value.split_once(',') else { continue };
                 if let Some(i) = MODULES.iter().position(|m| m.name == name) {
