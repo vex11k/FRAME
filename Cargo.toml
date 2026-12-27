@@ -1,0 +1,11 @@
+[package]
+name = "frame"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+eframe = { version = "0.38.1", features = ["glow"] }
+sysinfo = "0.40.5"
+
+[build-dependencies]
+winresource = "0.1.34"
